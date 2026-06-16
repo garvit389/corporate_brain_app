@@ -1,0 +1,18 @@
+# 1. API Keys
+.env
+.env.*
+
+# 2. Local Chroma DB Storage
+chroma_db/
+chroma/
+
+# 3. Python Caches & Virtual Environments
+__pycache__/
+*.py[cod]
+*$py.class
+venv/
+.venv/
+env/
+
+# 4. Editor Junk
+.vscode/
