@@ -87,17 +87,3 @@ def run_master_scout(company_name, target_url, target_role, topic):
     # Return both the sanitized domain (useful for your Chroma $gte filter later) and the URLs
     return target_domain, clean_url_list
 
-# 7. Safe Test Execution Block
-if __name__ == "__main__":
-    # We intentionally pass a messy URL string to test the sanitization engine
-    test_company = "Anthropic"
-    test_messy_url = "anthropic.com/research/claude" 
-    test_role = "VP of Engineering"
-    test_topic = "Claude 3.5 Sonnet context window and pricing"
-    
-    clean_domain, found_links = run_master_scout(test_company, test_messy_url, test_role, test_topic)
-    
-    print(f"\n--- Sanitized Domain Extracted: {clean_domain} ---")
-    print("--- Target URL Payload for Firecrawl (Bot B) ---")
-    for link in found_links:
-        print(link)
