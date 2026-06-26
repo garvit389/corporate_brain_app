@@ -1,63 +1,118 @@
+import os
+import time
+from dotenv import load_dotenv
 from firecrawl import FirecrawlApp
-from urllib.parse import urlparse
 
-def intelligent_data_extractor(target_domain, discovered_urls, exclude_paths=None):
-    """
-    Bot 1: Takes the domain and discovered links to route scraping operations.
-    Uses 'crawl' for the root domain and 'scrape_url' for deep external links.
-    Returns a list of raw Markdown strings ready for vector database chunking.
-    """
-    print("[*] Booting up Firecrawl Extraction Engine...")
-    app = FirecrawlApp(api_key="YOUR_FIRECRAWL_API_KEY")
+# 1. Secure API Key Loading
+load_dotenv()
+
+# Initialize Firecrawl. It pulls the API key directly from your .env file.
+firecrawl_api_key = os.getenv("FIRECRAWL_API_KEY")
+app = FirecrawlApp(api_key=firecrawl_api_key)
+
+MIN_CONTENT_LENGTH = 200
+
+def run_firecrawl_sniper(urls):
+    # Weapon 1: The Sniper.
+    # Takes the exact list of URLs found by the Scout Bot and precision-scrapes them into clean Markdown.
+    print(f"[*] Activating Firecrawl Sniper on {len(urls)} targeted URLs...")
     
-    # Use standard corporate junk folders as defaults if none are passed in
-    if exclude_paths is None:
-        exclude_paths = ["/privacy", "/terms", "/cookie-policy", "/careers", "/jobs"]
+    extracted_data = []
+    
+    for i, url in enumerate(urls):
+        print(f"    -> Sniping: {url}")
+        try:
+            # We specifically ask for 'markdown' format because it is the absolute best format for AI to read
+            result = app.scrape_url(url, params={'formats': ['markdown']})
+            
+            # Firecrawl returns a dictionary. We safely extract the markdown content using .get()
+            markdown_content = result.get('markdown', '')
+            
+            if len(markdown_content) < MIN_CONTENT_LENGTH:
+                print(f"       [-] Warning: Page too short ({len(markdown_content)} chars), skipping.")
+                continue
+                
+            extracted_data.append({
+                "url": url,
+                "content": markdown_content,
+                "metadata": {
+                    "source_type": "sniper_scrape",
+                    "scraped_at": time.time(),
+                    "content_length": len(markdown_content)
+                }
+            })
+            print(f"       [+] Success! Extracted {len(markdown_content)} characters.")
+                
+        except Exception as e:
+            print(f"       [!] Error sniping {url}: {e}")
+            
+        # Add a tiny 1-second delay to be polite to Firecrawl servers, but don't sleep after the last URL
+        if i != len(urls) - 1:
+            time.sleep(1)
         
-    vector_database_payload = []
+    print(f"[*] Sniper complete. Successfully extracted {len(extracted_data)} pages.")
+    return extracted_data
 
-    # -----------------------------------------------------------------
-    # PHASE 1: THE NET (Deep Crawl the main corporate website)
-    # -----------------------------------------------------------------
-    print(f"[*] Phase 1: Deep Crawling the target domain ({target_domain})")
+
+def run_firecrawl_crawler(target_domain, exclude_paths=None):
+    # Weapon 2: The Core Crawler.
+    # Used as a fallback if the Scout Bot fails. Takes a root domain and actively hunts through its subpages.
+    print(f"[*] Activating Firecrawl Core Crawler on domain: {target_domain}...")
+    
+    # If no custom list is provided, use a safe default list of purely functional junk pages
+    if exclude_paths is None:
+        exclude_paths = [
+            '*/login*', '*/signup*', '*/signin*', '*/register*',
+            '*/cart*', '*/checkout*', '*/password-reset*'
+        ]
+    
+    # Ensure the domain has a protocol so Firecrawl knows how to connect
+    if not target_domain.startswith(("http://", "https://")):
+        target_domain = "https://" + target_domain
+        
+    extracted_data = []
     
     try:
-        company_site_data = app.crawl(
-            url=f"https://{target_domain}", 
-            limit=5,                       # Strict limit to save free tier credits
-            excludePaths=exclude_paths     # Strips out useless HR and legal pages
+        # We tell Firecrawl to limit the crawl to 10 pages to save API credits, 
+        # and extract everything as clean markdown.
+        print(f"    -> Deploying crawler to {target_domain} (Limit: 10 pages)")
+        
+        # poll_interval=10 tells the SDK to check Firecrawl's servers every 10 seconds until the background job is done
+        crawl_result = app.crawl_url(
+            target_domain, 
+            params={
+                'limit': 10,
+                'scrapeOptions': {'formats': ['markdown']},
+                'exclude': exclude_paths
+            },
+            poll_interval=10
         )
         
-        # Ingest the internal corporate markdown copies
-        for page in company_site_data:
-            if 'markdown' in page:
-                vector_database_payload.append(page['markdown'])
-                
-    except Exception as e:
-        print(f"[-] Phase 1 Crawl failed for domain {target_domain}: {e}")
-
-    # -----------------------------------------------------------------
-    # PHASE 2: THE SNIPER (Targeted Scrape on external news sources)
-    # -----------------------------------------------------------------
-    print("[*] Phase 2: Sniping external news sources...")
-    
-    for url in discovered_urls:
-        # Isolate the domain of the current discovery link
-        url_domain = urlparse(url).netloc
+        # Depending on the exact version of the Firecrawl SDK, the result might be a direct list 
+        # or a dictionary containing a 'data' list. This line safely handles both!
+        pages = crawl_result if isinstance(crawl_result, list) else crawl_result.get('data', [])
         
-        # Safety Check: If the URL points back to the main domain, skip it 
-        # because Phase 1 already crawled and saved it.
-        if target_domain not in url_domain:
-            print(f"      [+] Sniping isolated external article: {url}")
-            try:
-                # Use scrape_url to hit just that specific text block syncronously
-                article_data = app.scrape_url(url)
-                if 'markdown' in article_data:
-                    vector_database_payload.append(article_data['markdown'])
-            except Exception as e:
-                print(f"      [-] Failed to scrape {url}. Skipping source...")
+        for page in pages:
+            # Safely hunt for the URL in the metadata, falling back to the base domain if missing
+            url = page.get('metadata', {}).get('sourceURL', page.get('url', target_domain))
+            markdown_content = page.get('markdown', '')
+            
+            if len(markdown_content) < MIN_CONTENT_LENGTH:
+                continue
                 
-    print(f"[+] Pipeline Execution Complete.")
-    print(f"[+] Total payload units collected for Pinecone ingestion: {len(vector_database_payload)}")
-    
-    return vector_database_payload
+            extracted_data.append({
+                "url": url,
+                "content": markdown_content,
+                "metadata": {
+                    "source_type": "core_crawl",
+                    "scraped_at": time.time(),
+                    "content_length": len(markdown_content)
+                }
+            })
+                
+        print(f"[*] Crawler complete. Successfully extracted {len(extracted_data)} pages.")
+        
+    except Exception as e:
+        print(f"[!] Critical Error during crawl of {target_domain}: {e}")
+        
+    return extracted_data
