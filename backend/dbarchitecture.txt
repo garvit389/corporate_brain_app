@@ -1,0 +1,82 @@
+The Payload: ScrapedPage (Pydantic Model)
+Before the pipeline starts, incoming data is forced into this strict data structure. If Firecrawl glitches and sends empty content, this bouncer rejects it instantly.
+
+url (String)
+
+domain (String)
+
+content (String, Min-length enforced)
+
+metadata (Dictionary containing whatever extra tags Firecrawl found, like title or language)
+
+The 7-Stage Pipeline
+1. DatabaseManager (The Connection)
+
+Inputs: CHROMA_DB_PATH (from .env), COLLECTION_NAME (from config.py).
+
+Action: Boots up the Chroma PersistentClient and initializes the local all-MiniLM-L6-v2 embedding model.
+
+Output: A ready-to-use Chroma Collection object.
+
+2. Chunker (The Slicer)
+
+Inputs: ScrapedPage.content, CHUNK_SIZE, CHUNK_OVERLAP (from config.py).
+
+Action: Uses MarkdownTextSplitter to gracefully slice the raw text at header boundaries.
+
+Output: A list of smaller string chunks (e.g., ["chunk1", "chunk2", "chunk3"]).
+
+3. Hasher (The Fingerprinter)
+
+Inputs: ScrapedPage.url
+
+Action: Converts the URL into an MD5 cryptographic hash (e.g., a1b2c3d4...).
+
+Output: The url_hash string.
+
+4. Deduplicator (The Cleaner)
+
+Inputs: url_hash, Chroma Collection.
+
+Action: Executes collection.delete(where={"url_hash": url_hash}). Vaporizes any historical chunks from this exact URL to prevent conflicting data.
+
+Output: None (Database state modified).
+
+5. MetadataBuilder (The Enricher)
+
+Inputs: ScrapedPage, url_hash, current Unix timestamp.
+
+Action: Takes the existing ScrapedPage.metadata (so we don't lose Firecrawl's data) and uses .update() to merge in our internal system tags (url, domain, url_hash, created_at, source_type).
+
+Output: One master metadata dictionary.
+
+6. Ingestor (The Loader)
+
+Inputs: The list of text chunks, the master metadata dictionary, Chroma Collection.
+
+Action: Prepares the batch. It duplicates the master metadata dictionary for every chunk, assigns a unique ID to each chunk (e.g., hash_chunk_1), and executes a single, high-speed collection.add() operation.
+
+Output: None (Data safely committed to hard drive).
+
+7. Retriever (The Fetcher)
+
+Inputs: The AI's query string, the target domain, MAX_AGE_DAYS, TOP_K_RESULTS (from config.py), Chroma Collection.
+
+Action: Calculates the timestamp cutoff. Queries the database using the $gte (greater than or equal to) metadata filter.
+
+Output: Returns the raw search results (documents, metadata, and distance scores). It makes zero decisions about what those scores mean.
+
+The Controller Function: process_and_store_page()
+This is the only function your scraping bots (or LangGraph) will actually call to save data. It acts as the conveyor belt manager, wrapping stages 1 through 6:
+
+Validates the data via ScrapedPage.
+
+Hashes the URL (Stage 3).
+
+Deduplicates (Stage 4).
+
+Chunks the text (Stage 2).
+
+Builds the Metadata (Stage 5).
+
+Ingests the batch (Stage 6).

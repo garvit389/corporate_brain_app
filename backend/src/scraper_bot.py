@@ -81,7 +81,7 @@ def run_firecrawl_crawler(target_domain, exclude_paths=None):
         crawl_result = app.crawl_url(
             target_domain, 
             params={
-                'limit': 10,
+                'limit': 5,
                 'scrapeOptions': {'formats': ['markdown']},
                 'exclude': exclude_paths
             },
