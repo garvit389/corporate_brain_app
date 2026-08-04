@@ -1,99 +1,107 @@
+import os
 import time
-from urllib.parse import urlparse
+import logging
 from dotenv import load_dotenv
 from tavily import TavilyClient
+from url_utils import clean_returned_url
 
-# 1. Secure API Key Loading
-load_dotenv()
-tavily_client = TavilyClient()
+# Standardized blocklist to prevent scraping generic aggregators or social media
+SPAM_BLOCKLIST = [
+    "facebook.com",
+    "twitter.com",
+    "linkedin.com",
+    "instagram.com",
+    "youtube.com",
+    "tiktok.com",
+    "reddit.com",
+    "pinterest.com",
+    "crunchbase.com",
+    "bloomberg.com",
+    "zoominfo.com",
+    "glassdoor.com",
+    "medium.com"
+]
 
-def run_master_scout(company_name, target_url, target_role, topic):
-    # Bot A: The Master Internet Scout.
-    print(f"[*] Activating Master Scout for: {company_name} ({target_role})")
+def execute_search_with_retry(query: str, exclude_domains: list = None, include_domains: list = None, max_retries: int = 3) -> list:
+    """
+    Executes a search against the Tavily API with exponential backoff for rate limits.
+    Initializes the client inside the function to prevent import-time crashes.
+    """
+    # Safety net: Ensure environment variables are loaded before checking for the API key
+    load_dotenv()
     
-    # --- FIX 1: URL Validation (Strip whitespace, preserve path casing) ---
-    target_url = target_url.strip()
-    
-    # Use .lower() just for the check in case they typed "HTTP://", but don't overwrite target_url
-    if not target_url.lower().startswith(("http://", "https://")):
-        target_url = "https://" + target_url
-        
-    # Safely extract and lowercase ONLY the domain name for the database
-    target_domain = urlparse(target_url).netloc.lower()
-    
-    if target_domain.startswith("www."):
-        target_domain = target_domain[4:]
-    
-    spam_blocklist = [
-        "reddit.com", "quora.com", "medium.com", "wikipedia.org", 
-        "twitter.com", "facebook.com", "linkedin.com"
-    ]
-    
-    # --- FIX 3: Reverted Internal Query ---
-    # We removed the hardcoded "engineering" keywords so this bot can hunt for ANY department (Sales, HR, Marketing, etc.)
-    query_internal = f"site:{target_domain} {target_role} {topic}"
-    print(f"[*] Executing internal domain search: '{query_internal}'")
-    
-    # External search keeps the target_role to find news about specific executives/departments
-    query_external = (
-        f"Latest news, technical challenges, or strategic initiatives regarding "
-        f"the {target_role} at {company_name} specifically related to {topic} news OR press release"
-    )
-    print(f"[*] Executing external news search: '{query_external}'")
-    
-    # --- FIX 5 & 6: Rate-Limit Resilience & Slot Preservation ---
-    # We added 'exclude_list' as a parameter so we can feed different blocklists to each query
-    def execute_search_with_retry(query_string, exclude_list):
-        for attempt in range(2):
-            try:
-                return tavily_client.search(
-                    query=query_string, 
-                    search_depth="advanced",
-                    max_results=5,
-                    exclude_domains=exclude_list
-                )
-            except Exception as e:
-                print(f"[!] Warning: Attempt {attempt + 1} failed for '{query_string}' - {e}")
-                if attempt == 1:
-                    return {} # Give up after 2 tries
-                time.sleep(2) # Pause for 2 seconds before retrying
+    # Initialize client locally so it doesn't crash on import if the key isn't loaded yet
+    tavily_client = TavilyClient(api_key=os.getenv("TAVILY_API_KEY"))
 
-    # Internal Search: Only block spam
-    response_internal = execute_search_with_retry(query_internal, spam_blocklist)
-    
-    # External Search: Block spam AND the target company's own domain to save max_result slots
-    external_blocklist = spam_blocklist + [target_domain]
-    response_external = execute_search_with_retry(query_external, external_blocklist)
-        
-    target_urls = set() 
-    
-    # --- FINAL FIXES: Elite Deduplication Defenses ---
-    # We must strip tracking (?), anchors (#), trailing slashes (/), AND normalize www.
-    def clean_returned_url(raw_url):
-        # Chaining splits to aggressively strip junk
-        cleaned = raw_url.split("?")[0].split("#")[0].rstrip("/")
-        
-        # Safely normalize away "www." using urlparse to avoid blunt string replacement bugs
-        parsed = urlparse(cleaned)
-        if parsed.netloc.startswith("www."):
-            # We surgically target ONLY the domain name (netloc) and leave the rest of the URL untouched
-            cleaned = parsed._replace(netloc=parsed.netloc[4:]).geturl()
+    for attempt in range(max_retries):
+        try:
+            # Build search parameters dynamically
+            search_params = {
+                "query": query,
+                "search_depth": "advanced", # Deep crawling
+                "max_results": 5            # Hardcoded cost-control cap to save Firecrawl credits
+            }
+            if exclude_domains:
+                search_params["exclude_domains"] = exclude_domains
+            if include_domains:
+                search_params["include_domains"] = include_domains
+
+            # Execute the API call
+            response = tavily_client.search(**search_params)
             
-        return cleaned
+            # Extract and return the raw URLs safely
+            return [result.get("url") for result in response.get("results", []) if result.get("url")]
 
-    for result in response_internal.get("results", []):
-        target_urls.add(clean_returned_url(result["url"]))
-        
-    for result in response_external.get("results", []):
-        target_urls.add(clean_returned_url(result["url"]))
-        
-    clean_url_list = list(target_urls)
-    print(f"[+] Scout complete. Found {len(clean_url_list)} highly targeted, unique links.")
-    
-    # --- FIX 4: Return Metadata Dictionary ---
+        except Exception as e:
+            logging.warning(f"Tavily search failed (Attempt {attempt + 1}/{max_retries}): {e}")
+            if attempt < max_retries - 1:
+                time.sleep(2 ** attempt)  # Exponential backoff (1s, 2s, 4s...)
+            else:
+                logging.error(f"Tavily search completely failed for query: '{query}'")
+                return []
+
+def run_scout(target_domain: str, internal_query: str, external_query: str) -> dict:
+    """
+    The master execution function. Runs targeted internal and external searches, 
+    cleans the results, and returns the strict dictionary payload.
+    """
+    logging.info(f"Starting Scout Bot for domain: {target_domain}")
+
+    # 1. Build the external blocklist (Spam list + the company's own domain)
+    external_blocklist = SPAM_BLOCKLIST + [target_domain]
+
+    # 2. Execute Internal Search (Restricted ONLY to the target domain)
+    logging.info("Executing Internal Search...")
+    internal_raw_urls = execute_search_with_retry(
+        query=internal_query,
+        include_domains=[target_domain]
+    )
+
+    # 3. Execute External Search (Searching the web, explicitly blocking the target domain)
+    logging.info("Executing External Search...")
+    external_raw_urls = execute_search_with_retry(
+        query=external_query,
+        exclude_domains=external_blocklist
+    )
+
+    # 4. Logging raw results
+    logging.info(f"Raw URLs retrieved - Internal: {len(internal_raw_urls)} | External: {len(external_raw_urls)}")
+
+    # 5. Clean and Deduplicate URLs
+    clean_url_set = set()
+    all_raw_urls = internal_raw_urls + external_raw_urls
+
+    for raw_url in all_raw_urls:
+        # Pass each URL through our centralized utility cleaner
+        cleaned = clean_returned_url(raw_url)
+        if cleaned:
+            clean_url_set.add(cleaned)
+
+    clean_url_list = list(clean_url_set)
+    logging.info(f"Final deduplicated URL count: {len(clean_url_list)}")
+
+    # 6. Return the strict API contract payload (no dead weight)
     return {
         "domain": target_domain,
-        "urls": clean_url_list,
-        "internal_count": len(response_internal.get("results", [])),
-        "external_count": len(response_external.get("results", []))
+        "urls": clean_url_list
     }
