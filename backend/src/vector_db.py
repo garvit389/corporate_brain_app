@@ -39,7 +39,6 @@ class ScrapedPage(BaseModel):
 # ---------------------------------------------------------
 # 3. The 7-Stage Pipeline Components
 # ---------------------------------------------------------
-
 class DatabaseManager:
     """Stage 1: Handles local disk storage connection and allocation."""
     def __init__(self, db_path: str = CHROMA_DB_PATH):
@@ -54,15 +53,12 @@ class DatabaseManager:
         logger.info("[Stage 1] Connection secure. Local SQLite engine active.")
 
 class Chunker:
-    """Stage 2: Context-aware structural markdown slicing."""
+    """Stage 2: Markdown slicing engine."""
     def __init__(self, size: int = CHUNK_SIZE, overlap: int = CHUNK_OVERLAP):
-        self.splitter = MarkdownTextSplitter(
-            chunk_size=size,
-            chunk_overlap=overlap
-        )
-
+        self.splitter = MarkdownTextSplitter(chunk_size=size, chunk_overlap=overlap)
+        
     def slice_content(self, text: str) -> List[str]:
-        logger.info("[Stage 2] Slicing markdown layout into semantic segments...")
+        logger.info(f"[Stage 2] Slicing text payload into {CHUNK_SIZE}-character tokens...")
         return self.splitter.split_text(text)
 
 class Hasher:
@@ -75,7 +71,7 @@ class Deduplicator:
     """Stage 4: Prevents stale factual duplicates."""
     def __init__(self, collection):
         self.collection = collection
-
+        
     def safe_purge(self, url_hash: str):
         try:
             # Drop any historical vectors matching this specific URL fingerprint
@@ -109,17 +105,18 @@ class Ingestor:
     """Stage 6: Batch data commit engine."""
     def __init__(self, collection):
         self.collection = collection
-
+        
     def commit_batch(self, chunks: List[str], final_metadata: Dict[str, Any]):
         if not chunks:
             logger.warning("[Stage 6] Execution aborted: Received zero chunks for ingestion.")
             return
-
+            
         # Generate structural vector space addresses (IDs must be unique)
         chunk_ids = [f"{final_metadata['url_hash']}_chunk_{i}" for i in range(len(chunks))]
+        
         # Replicate the tracking payload metadata block for every single sub-chunk
         metadata_batch = [final_metadata for _ in chunks]
-
+        
         logger.info(f"[Stage 6] Initializing optimized batch write for {len(chunks)} chunks...")
         self.collection.add(
             documents=chunks,
@@ -132,28 +129,38 @@ class Retriever:
     """Stage 7: Raw data fetch engine. Pure fetching, zero business decisions."""
     def __init__(self, collection):
         self.collection = collection
-
+        
     def retrieve_context(self, query: str) -> Dict[str, Any]:
         logger.info(f"[Stage 7] Performing vector lookups for: '{query}' across all domains")
-                
+        
         # Calculate time cutoff using the constant from config.py
         cutoff = time.time() - (MAX_AGE_DAYS * 24 * 60 * 60)
-
+        
         # Query the database applying only the freshness filter
         results = self.collection.query(
             query_texts=[query],
             n_results=TOP_K_RESULTS,
-            where={"created_at": {"$gte": cutoff}} # Bug fixed: removed stray 'e'
+            where={"created_at": {"$gte": cutoff}}
         )
-        return results 
+        
+        # --- ADAPTER PATTERN ---
+        # Safely extract Chroma's nested arrays and return a clean, DB-agnostic dictionary
+        documents = results.get("documents", [[]])[0]
+        distances = results.get("distances", [[]])[0]
+        metadatas = results.get("metadatas", [[]])[0]
+        
+        return {
+            "chunks": documents,
+            "scores": distances,
+            "metadata": metadatas
+        }
 
 # ---------------------------------------------------------
 # 4. Monitored Conveyor Belt Pipeline Entrance
 # ---------------------------------------------------------
-
 def process_and_store_page(url: str, domain: str, markdown_content: str, incoming_metadata: Dict[str, Any] = None):
     """
-    The master orchestrator entryway. Scrapers will import this function and pass 
+    The master orchestrator entryway. Scrapers will import this function and pass
     their results directly into it to complete the workflow execution loop.
     """
     # 1. Pydantic Verification
@@ -163,13 +170,13 @@ def process_and_store_page(url: str, domain: str, markdown_content: str, incomin
     except Exception as e:
         logger.error(f"[Pipeline Failure] Aborting. Scraped data failed structural validation constraints: {e}")
         return
-
+        
     # 2. Stage Construction
     db = DatabaseManager()
     chunker = Chunker()
     deduplicator = Deduplicator(db.collection)
     ingestor = Ingestor(db.collection)
-
+    
     # 3. Execution Run
     url_hash = Hasher.generate_hash(page.url)
     
@@ -178,11 +185,10 @@ def process_and_store_page(url: str, domain: str, markdown_content: str, incomin
     
     # --- GUARD CLAUSE ---
     if not chunks:
-        logger.warning(f"[Pipeline Bypass] {page.url} yielded no structural chunks. Aborting.")
+        logger.warning(f"[Pipeline Abort] Chunker returned 0 chunks for {url}. Page is likely broken/empty.")
         return
-    # --------------------
         
     final_metadata = MetadataBuilder.build(page, url_hash)
-    ingestor.commit_batch(chunks, final_metadata)
     
+    ingestor.commit_batch(chunks, final_metadata)
     logger.info(f"[SUCCESS] {page.url} has been successfully embedded and stored in Chroma DB.")
