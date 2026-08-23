@@ -1,7 +1,11 @@
 import os
 import time
+import logging
 from dotenv import load_dotenv
 from firecrawl import FirecrawlApp
+
+# Initialize the logger
+logger = logging.getLogger(__name__)
 
 # 1. Secure API Key Loading
 load_dotenv()
@@ -15,12 +19,11 @@ MIN_CONTENT_LENGTH = 200
 def run_firecrawl_sniper(urls):
     # Weapon 1: The Sniper.
     # Takes the exact list of URLs found by the Scout Bot and precision-scrapes them into clean Markdown.
-    print(f"[*] Activating Firecrawl Sniper on {len(urls)} targeted URLs...")
-    
+    logger.info(f"[*] Activating Firecrawl Sniper on {len(urls)} targeted URLs...")
     extracted_data = []
     
     for i, url in enumerate(urls):
-        print(f"    -> Sniping: {url}")
+        logger.info(f"    -> Sniping: {url}")
         try:
             # We specifically ask for 'markdown' format because it is the absolute best format for AI to read
             result = app.scrape_url(url, params={'formats': ['markdown']})
@@ -29,7 +32,7 @@ def run_firecrawl_sniper(urls):
             markdown_content = result.get('markdown', '')
             
             if len(markdown_content) < MIN_CONTENT_LENGTH:
-                print(f"       [-] Warning: Page too short ({len(markdown_content)} chars), skipping.")
+                logger.warning(f"        [-] Warning: Page too short ({len(markdown_content)} chars), skipping.")
                 continue
                 
             extracted_data.append({
@@ -41,28 +44,27 @@ def run_firecrawl_sniper(urls):
                     "content_length": len(markdown_content)
                 }
             })
-            print(f"       [+] Success! Extracted {len(markdown_content)} characters.")
-                
+            logger.info(f"        [+] Success! Extracted {len(markdown_content)} characters.")
+            
         except Exception as e:
-            print(f"       [!] Error sniping {url}: {e}")
+            logger.error(f"        [!] Error sniping {url}: {e}")
             
         # Add a tiny 1-second delay to be polite to Firecrawl servers, but don't sleep after the last URL
         if i != len(urls) - 1:
             time.sleep(1)
-        
-    print(f"[*] Sniper complete. Successfully extracted {len(extracted_data)} pages.")
+            
+    logger.info(f"[*] Sniper complete. Successfully extracted {len(extracted_data)} pages.")
     return extracted_data
-
 
 def run_firecrawl_crawler(target_domain, exclude_paths=None):
     # Weapon 2: The Core Crawler.
     # Used as a fallback if the Scout Bot fails. Takes a root domain and actively hunts through its subpages.
-    print(f"[*] Activating Firecrawl Core Crawler on domain: {target_domain}...")
+    logger.info(f"[*] Activating Firecrawl Core Crawler on domain: {target_domain}...")
     
     # If no custom list is provided, use a safe default list of purely functional junk pages
     if exclude_paths is None:
         exclude_paths = [
-            '*/login*', '*/signup*', '*/signin*', '*/register*',
+            '*/login*', '*/signup*', '*/signin*', '*/register*', 
             '*/cart*', '*/checkout*', '*/password-reset*'
         ]
     
@@ -75,7 +77,7 @@ def run_firecrawl_crawler(target_domain, exclude_paths=None):
     try:
         # We tell Firecrawl to limit the crawl to 10 pages to save API credits, 
         # and extract everything as clean markdown.
-        print(f"    -> Deploying crawler to {target_domain} (Limit: 10 pages)")
+        logger.info(f"    -> Deploying crawler to {target_domain} (Limit: 5 pages)")
         
         # poll_interval=10 tells the SDK to check Firecrawl's servers every 10 seconds until the background job is done
         crawl_result = app.crawl_url(
@@ -109,10 +111,10 @@ def run_firecrawl_crawler(target_domain, exclude_paths=None):
                     "content_length": len(markdown_content)
                 }
             })
-                
-        print(f"[*] Crawler complete. Successfully extracted {len(extracted_data)} pages.")
+            
+        logger.info(f"[*] Crawler complete. Successfully extracted {len(extracted_data)} pages.")
         
     except Exception as e:
-        print(f"[!] Critical Error during crawl of {target_domain}: {e}")
+        logger.error(f"[!] Critical Error during crawl of {target_domain}: {e}")
         
     return extracted_data
