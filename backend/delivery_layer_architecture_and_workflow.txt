@@ -1,0 +1,27 @@
+1. OVERVIEW
+    This document outlines the final phase of the architecture, transitioning the system into a centralized API orchestrator. It delivers verified corporate intelligence to any downstream application without relying on generic AI wrappers.
+
+2. ARCHITECTURAL COMPONENTS
+    prompts.py (The Rulebook): This isolated module contains the strict instruction manual for the AI. It physically forces the model to read the 'retrieved_chunks' JSON array and enforces strict factual answering. It ensures the AI appends exact source URLs, domains, and timestamps to every factual claim, preventing hallucinations.
+
+    llm_engine.py (The Connector): This dedicated microservice handles the synthesis and external network execution. It accepts the raw 'retrieved_chunks' JSON from the LangGraph orchestrator and the master rules from prompts.py, mashes them together, and fires the network request over to the external API.
+
+    main.py (The FastAPI Gateway): This is the root entry point and traffic director for the entire application. It stays incredibly lightweight by outsourcing prompt instructions and AI network calls. It exposes clean HTTP POST endpoints (like /api/research or /api/raw-intel) to the outside world.
+
+3. THE END-TO-END REQUEST WORKFLOW
+    When an external tool pings the system, the following strict chronological sequence executes:
+
+        Step 1: The Request: An external application sends a JSON POST request containing the target company, URL, and topic to the FastAPI server (main.py).
+
+        Step 2: Waking the Engine: main.py intercepts the query parameters and triggers the corporate_brain LangGraph state machine.
+
+        Step 3: Data Hunting & Validation: The LangGraph engine autonomously evaluates the local Chroma DB cache. If there is a cache miss or data is stale, it deploys the Tavily scout and Firecrawl scrapers.
+
+        Step 4: The Payload Handoff: LangGraph completes its run and outputs a pristine retrieved_chunks JSON list back to main.py.
+
+        Step 5: The Routing Decision (The API Response Router): main.py decides how to deliver the intelligence based on the endpoint hit.
+
+            Path A (Direct Data Delivery): It bypasses AI completely and shoots the massive, verified JSON payload directly back to the requesting app.
+
+            Path B (AI Synthesis Delivery): It routes the JSON to llm_engine.py, which formats the data using the rules in prompts.py, queries the LLM API, and returns a perfectly cited, human-readable response.
+
